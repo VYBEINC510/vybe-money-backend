@@ -1,0 +1,46 @@
+name: Unpack identity update
+on:
+  push:
+    paths:
+      - 'vybe-money-backend-identity.zip'
+permissions:
+  contents: write
+jobs:
+  unpack:
+    if: github.actor != 'github-actions[bot]'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+      - name: Unpack and verify
+        run: |
+          set -euo pipefail
+          test -f vybe-money-backend-identity.zip
+          rm -rf /tmp/unpacked
+          mkdir -p /tmp/unpacked
+          unzip -o vybe-money-backend-identity.zip -d /tmp/unpacked
+          find /tmp/unpacked -maxdepth 3 -type f | sort
+          SRC=/tmp/unpacked
+          if [ ! -f "$SRC/package.json" ]; then
+            for d in /tmp/unpacked/*/ /tmp/unpacked/*/*/; do
+              if [ -f "${d}package.json" ]; then SRC="${d%/}"; break; fi
+            done
+          fi
+          test -f "$SRC/package.json"
+          echo "Source: $SRC"
+          rm -rf "$SRC/.git" "$SRC/node_modules"
+          cp -a "$SRC"/. ./
+          rm -f vybe-money-backend-identity.zip .github/workflows/unpack-identity.yml
+          npm install --package-lock-only --ignore-scripts
+          npm ci
+          npm test
+      - name: Commit unpacked update
+        run: |
+          git config user.name github-actions[bot]
+          git config user.email github-actions[bot]@users.noreply.github.com
+          git add -A
+          git status --short
+          git commit -m "Deploy Stripe Identity backend update"
+          git push
