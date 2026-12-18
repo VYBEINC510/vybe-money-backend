@@ -1,0 +1,17 @@
+services:
+  - type: web
+    name: vybe-money
+    runtime: node
+    plan: free
+    buildCommand: npm ci --no-audit --no-fund || true
+    startCommand: node src/server.js
+    healthCheckPath: /health
+    envVars:
+      - key: MONEY_SPONSOR_PROVIDER
+        sync: false
+      - key: MONEY_SPONSOR_APPROVED
+        value: "false"
+      - key: MONEY_KYC_LIVE
+        value: "false"
+      - key: MONEY_ADMIN_TOKEN_SECRET
+        sync: false
