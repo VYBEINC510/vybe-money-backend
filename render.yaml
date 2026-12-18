@@ -15,3 +15,9 @@ services:
         value: "false"
       - key: MONEY_ADMIN_TOKEN_SECRET
         sync: false
+      - key: STRIPE_SECRET_KEY
+        sync: false
+      - key: STRIPE_IDENTITY_WEBHOOK_SECRET
+        sync: false
+      - key: MONEY_KYC_RETURN_URL
+        sync: false

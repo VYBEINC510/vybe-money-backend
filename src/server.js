@@ -73,12 +73,8 @@ const server = http.createServer(async (req, res) => {
     if (req.method === 'POST' && intentMatch?.[2]) return send(res, 200, { intent: service.cancelIntent(intentMatch[1], body.userId) });
     if (req.method === 'POST' && path === '/money/fees/quote') return send(res, 200, quoteFee(body.kind, body.amountCents));
 
-    if (req.method === 'POST' && path === '/money/kyc/verification-session') return send(res, 200, service.startKyc(body.userId));
-    if (req.method === 'GET' && path === '/money/kyc/status') {
-      const user = service.users.get(url.searchParams.get('userId'));
-      if (!user) throw new MoneyError('USER_NOT_FOUND', 'unknown user', 404);
-      return send(res, 200, { userId: user.userId, kycState: user.kycState, tier: user.tier, sanctionsState: user.sanctionsState });
-    }
+    if (req.method === 'POST' && path === '/money/kyc/verification-session') return send(res, 201, await service.startKyc(body.userId, req.headers['idempotency-key']));
+    if (req.method === 'GET' && path === '/money/kyc/status') return send(res, 200, await service.kycStatus(url.searchParams.get('userId'), { refresh: url.searchParams.get('refresh')==='true' }));
     if (req.method === 'POST' && path === '/money/webhooks/stripe-identity') {
       verifyStripeSignature(raw.toString('utf8'), req.headers['stripe-signature'], process.env.STRIPE_IDENTITY_WEBHOOK_SECRET);
       const mapped = mapWebhookEvent(body);

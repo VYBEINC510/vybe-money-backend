@@ -30,7 +30,7 @@ simulates settled real money.
   → HELD_FOR_REVIEW + human queue. No automated rejection of a person.
 - **BSA transaction monitoring queue** (large/aggregate thresholds) for human
   BSA review. CTR/SAR filing is a human regulated process, not automated.
-- **KYC**: Stripe Identity session blueprint (document + selfie + ID number,
+- **KYC**: Stripe Identity live session create/status (document + selfie + ID number,
   SSN/ID collected by Stripe only, never typed/stored by VYBE), webhook
   signature verification + state mapping, human final review before approval.
 - **OFAC/sanctions queue shape**: normalized-name screening request queued for
@@ -94,3 +94,9 @@ staffed · sanctions list source live · durable ledger store · provider
 webhooks (settlement/returns) wired per chosen provider · fee/limit
 disclosures counsel-approved · state money-transmitter analysis (sponsor
 model) · device proof with Money app.
+
+## Stripe Identity live wiring (2026-12-18)
+- `POST /money/kyc/verification-session` {userId} + optional Idempotency-Key: when `MONEY_KYC_LIVE=true` and `STRIPE_SECRET_KEY` set (Austin in Render only), creates real VerificationSession at api.stripe.com, returns hosted `url` + `clientSecret` (sensitive, no-store, never logged/stored/audited). Gate off = NOT_CONFIGURED, no session/charge.
+- `GET /money/kyc/status?userId=&refresh=true` retrieves session from Stripe, maps status, verified -> human review queue.
+- Webhook `POST /money/webhooks/stripe-identity` verify `STRIPE_IDENTITY_WEBHOOK_SECRET` signature, identity.verification_session.* events, deduped human KYC queue, no auto-approve.
+- Optional `MONEY_KYC_RETURN_URL`. Austin steps: set STRIPE_SECRET_KEY (Identity Write restricted key) + webhook secret + MONEY_KYC_LIVE=true in Render; create Stripe webhook endpoint to https://vybe-money.onrender.com/money/webhooks/stripe-identity subscribed identity.verification_session.*

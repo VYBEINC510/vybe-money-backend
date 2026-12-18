@@ -66,4 +66,41 @@ function sanctionsScreenShape({ userId, fullName, dobYear }) {
     lists: ['OFAC_SDN', 'OFAC_CONSOLIDATED', 'PEP'], status: 'QUEUED_HUMAN_REVIEW',
     note: 'Queued for human sanctions review. Live list matching is sponsor/provider-gated; no automated clear/reject.' };
 }
-module.exports = { KYC_STATES, stripeIdentityConfigured, verificationSessionBlueprint, mapWebhookEvent, verifyStripeSignature, normalizeName, sanctionsScreenShape };
+
+/* Live Stripe Identity API client. Secret from env only, never logged/stored.
+   fetchImpl injectable for tests (mock Stripe, no live session/charge). */
+function formEncode(params) {
+  const usp = new URLSearchParams();
+  for (const [key, value] of Object.entries(params)) {
+    if (Array.isArray(value)) value.forEach(v => usp.append(key, String(v)));
+    else if (value !== undefined && value !== null) usp.append(key, String(value));
+  }
+  return usp.toString();
+}
+async function stripeRequest(path, { method='POST', params={}, env=process.env, fetchImpl=globalThis.fetch, idempotencyKey }={}) {
+  if (!stripeIdentityConfigured(env)) throw notConfigured('Stripe Identity live (STRIPE_SECRET_KEY + MONEY_KYC_LIVE=true)');
+  if (typeof fetchImpl !== 'function') throw new MoneyError('STRIPE_UNAVAILABLE','fetch unavailable',503);
+  const headers={authorization:`Bearer ${env.STRIPE_SECRET_KEY}`,'content-type':'application/x-www-form-urlencoded'};
+  if (idempotencyKey) headers['idempotency-key']=idempotencyKey;
+  let res;
+  try { res=await fetchImpl(`https://api.stripe.com${path}`,{method,headers,body:method==='GET'?undefined:formEncode(params)}); }
+  catch { throw new MoneyError('STRIPE_UNREACHABLE','Stripe Identity request failed',502); }
+  let data={}; try{data=await res.json();}catch{}
+  if (!res.ok) throw new MoneyError(data?.error?.code||'STRIPE_IDENTITY_ERROR', data?.error?.message||`Stripe Identity HTTP ${res.status}`, res.status>=500?502:400);
+  return data;
+}
+async function createVerificationSession(userId,{env=process.env,fetchImpl,idempotencyKey}={}) {
+  const bp=verificationSessionBlueprint(userId);
+  const params={...bp.params};
+  if (env.MONEY_KYC_RETURN_URL) params.return_url=env.MONEY_KYC_RETURN_URL;
+  const session=await stripeRequest('/v1/identity/verification_sessions',{params,env,fetchImpl,idempotencyKey});
+  return {sessionId:session.id,status:session.status,url:session.url||null,clientSecret:session.client_secret||null};
+}
+async function retrieveVerificationSession(sessionId,{env=process.env,fetchImpl}={}) {
+  if(!/^vs_[A-Za-z0-9_]+$/.test(String(sessionId||''))) throw new MoneyError('INVALID_SESSION','valid verification session id required');
+  const s=await stripeRequest(`/v1/identity/verification_sessions/${encodeURIComponent(sessionId)}`,{method:'GET',env,fetchImpl});
+  return {sessionId:s.id,status:s.status,url:s.url||null,lastError:s.last_error?{code:s.last_error.code||null,reason:s.last_error.reason||null}:null};
+}
+function mapSessionStatus(status){return {verified:'in_human_review',processing:'identity_pending',requires_input:'requires_input',canceled:'needs_info'}[status]||'identity_pending';}
+module.exports = { KYC_STATES, stripeIdentityConfigured, verificationSessionBlueprint, mapWebhookEvent, verifyStripeSignature, normalizeName, sanctionsScreenShape, createVerificationSession, retrieveVerificationSession, mapSessionStatus, formEncode };
+

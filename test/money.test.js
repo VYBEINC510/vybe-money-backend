@@ -112,7 +112,7 @@ test('limits and BSA/velocity flags hold for human review', async () => {
 test('KYC webhook -> human review -> approve sets verified; sanctions queue', async () => {
   const svc = new MoneyService({ env: {} });
   svc.registerUser({ userId: 'a', vybeTag: '$A' });
-  const start = svc.startKyc('a');
+  const start = await svc.startKyc('a');
   assert.strictEqual(start.status, 'NOT_CONFIGURED');
   svc.applyKycWebhook({ userId: 'a', sessionId: 'vs_1', state: 'in_human_review', eventType: 'identity.verification_session.verified' });
   const item = svc.reviewQueue.find(r => r.kind === 'KYC');
@@ -140,4 +140,25 @@ test('Stripe webhook signature verify', () => {
   const sig = crypto.createHmac('sha256', secret).update(`${t}.${body}`).digest('hex');
   assert.strictEqual(verifyStripeSignature(body, `t=${t},v1=${sig}`, secret), true);
   assert.throws(() => verifyStripeSignature(body, `t=${t},v1=deadbeef`, secret), /mismatch/);
+});
+
+test('live Stripe Identity session create/status with mock fetch, no secret stored', async () => {
+  const calls=[];
+  const fetchImpl=async(url,opts)=>{calls.push({url,opts});
+    const body=url.endsWith('/vs_mock123')?{id:'vs_mock123',status:'verified',url:'https://verify.stripe.com/mock'}
+      :{id:'vs_mock123',status:'requires_input',url:'https://verify.stripe.com/mock',client_secret:'vs_mock_secret_test'};
+    return {ok:true,status:200,json:async()=>body};};
+  const svc=new MoneyService({env:{STRIPE_SECRET_KEY:'rk_test_mock',MONEY_KYC_LIVE:'true'},fetchImpl});
+  svc.registerUser({userId:'k',vybeTag:'$K'});
+  const created=await svc.startKyc('k','idem-kyc-1');
+  assert.strictEqual(created.status,'SESSION_CREATED');
+  assert.strictEqual(created.url,'https://verify.stripe.com/mock');
+  assert.ok(calls[0].opts.body.includes('options%5Bdocument%5D%5Brequire_matching_selfie%5D=true'));
+  assert.ok(calls[0].opts.body.includes('require_id_number'));
+  assert.strictEqual(calls[0].opts.headers['idempotency-key'],'idem-kyc-1');
+  assert.ok(!JSON.stringify(svc.audit.events).includes('vs_mock_secret_test'));
+  const status=await svc.kycStatus('k',{refresh:true});
+  assert.strictEqual(status.stripeStatus,'verified');
+  assert.strictEqual(status.kycState,'in_human_review');
+  assert.strictEqual(svc.reviewQueue.filter(r=>r.kind==='KYC').length,1);
 });

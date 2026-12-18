@@ -10,7 +10,7 @@ const { Ledger, walletAcct, holdAcct } = require('./ledger');
 const { AuditLog } = require('./audit');
 const { SponsorAdapter, RAILS } = require('./adapters');
 const { quoteFee, checkLimits, velocityFlags, bsaFlags } = require('./policy');
-const { sanctionsScreenShape, verificationSessionBlueprint, stripeIdentityConfigured } = require('./kyc');
+const { sanctionsScreenShape, verificationSessionBlueprint, stripeIdentityConfigured, createVerificationSession, retrieveVerificationSession, mapSessionStatus } = require('./kyc');
 const { MoneyError, notConfigured } = require('./errors');
 
 const FORBIDDEN_FIELDS = ['ssn', 'social_security_number', 'card_number', 'pan', 'cvv', 'cvc', 'routing_number', 'account_number', 'bank_account_number', 'password', 'pin'];
@@ -26,7 +26,7 @@ function rejectSensitiveFields(obj, path = '') {
 }
 
 class MoneyService {
-  constructor({ adapter, env } = {}) {
+  constructor({ adapter, env, fetchImpl } = {}) { this.fetchImpl = fetchImpl;
     this.ledger = new Ledger();
     this.audit = new AuditLog();
     this.adapter = adapter || new SponsorAdapter(null, env);
@@ -245,21 +245,38 @@ class MoneyService {
   }
 
   /* KYC + sanctions */
-  startKyc(userId) {
+  async startKyc(userId, idempotencyKey) {
     const user = this.users.get(userId); if (!user) throw new MoneyError('USER_NOT_FOUND', 'register first', 404);
-    user.kycState = 'identity_pending';
     const blueprint = verificationSessionBlueprint(userId);
-    this.audit.append('kyc.session_requested', userId, { provider: 'stripe_identity', live: stripeIdentityConfigured(this.env) });
-    if (!stripeIdentityConfigured(this.env))
+    if (!stripeIdentityConfigured(this.env)) {
+      user.kycState = 'identity_pending';
+      this.audit.append('kyc.session_requested', userId, { provider: 'stripe_identity', live: false });
       return { status: 'NOT_CONFIGURED', kycState: user.kycState, blueprint,
         note: 'Stripe Identity not live yet (needs STRIPE_SECRET_KEY with Identity permission + MONEY_KYC_LIVE=true, entered by Austin). No verification session created, no charge.' };
-    return { status: 'READY_TO_CREATE', kycState: user.kycState, blueprint };
+    }
+    const created = await createVerificationSession(userId, { env: this.env, fetchImpl: this.fetchImpl, idempotencyKey });
+    user.kycSessionId = created.sessionId;
+    user.kycState = mapSessionStatus(created.status);
+    this.audit.append('kyc.session_created', userId, { provider: 'stripe_identity', sessionId: created.sessionId, status: created.status });
+    return { status: 'SESSION_CREATED', kycState: user.kycState, sessionId: created.sessionId,
+      url: created.url, clientSecret: created.clientSecret,
+      note: 'Open url (hosted) or use clientSecret in native Stripe flow. Client secret is sensitive, short-lived, never stored/logged by VYBE.' };
+  }
+  async kycStatus(userId, { refresh=false }={}) {
+    const user=this.users.get(userId); if(!user) throw new MoneyError('USER_NOT_FOUND','unknown user',404);
+    let stripe=null;
+    if (refresh && user.kycSessionId && stripeIdentityConfigured(this.env)) {
+      stripe=await retrieveVerificationSession(user.kycSessionId,{env:this.env,fetchImpl:this.fetchImpl});
+      const next=mapSessionStatus(stripe.status);
+      if (next!==user.kycState) this.applyKycWebhook({userId,sessionId:stripe.sessionId,state:next,eventType:'status_refresh'});
+    }
+    return { userId:user.userId,kycState:user.kycState,tier:user.tier,sanctionsState:user.sanctionsState,sessionId:user.kycSessionId||null,stripeStatus:stripe?.status||null,lastError:stripe?.lastError||null };
   }
   applyKycWebhook(mapped) {
     if (!mapped?.userId) return null;
     const user = this.users.get(mapped.userId); if (!user) return null;
-    user.kycState = mapped.state;
-    if (mapped.state === 'in_human_review') this.enqueueReview('KYC', mapped.userId, mapped.sessionId, ['STRIPE_IDENTITY_VERIFIED_AWAITING_HUMAN']);
+    user.kycState = mapped.state; if (mapped.sessionId) user.kycSessionId=mapped.sessionId;
+    if (mapped.state === 'in_human_review' && !this.reviewQueue.some(r=>r.kind==='KYC'&&r.refId===mapped.sessionId&&r.status==='OPEN')) this.enqueueReview('KYC', mapped.userId, mapped.sessionId, ['STRIPE_IDENTITY_VERIFIED_AWAITING_HUMAN']);
     this.audit.append('kyc.webhook', 'stripe_identity', mapped);
     return user;
   }
